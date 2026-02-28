@@ -1,0 +1,73 @@
+name: voicebot
+
+services:
+  personaplex:
+    build:
+      context: .
+      dockerfile: services/personaplex/Dockerfile
+    container_name: personaplex
+    restart: unless-stopped
+    init: true
+    gpus: all
+    ipc: host
+    shm_size: "4gb"
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HOME: /hf-cache
+      PYTHONUNBUFFERED: "1"
+      # Disable torch dynamo/triton JIT which requires gcc (not in slim image)
+      TORCHDYNAMO_DISABLE: "1"
+      TORCH_COMPILE_DISABLE: "1"
+    volumes:
+      - ./hf-cache:/hf-cache
+    networks:
+      - voice_net
+    ports:
+      - "127.0.0.1:8998:8998"
+    healthcheck:
+      # /api/chat returns 400 (missing query params) when the server is up
+      test: ["CMD", "bash", "-c", "curl -sf 'http://localhost:8998/api/chat' || [ $? -eq 22 ]"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 300s
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng
+    restart: unless-stopped
+    init: true
+    profiles: ["rag"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - voice_net
+
+  bot:
+    build:
+      context: .
+      dockerfile: services/bot/Dockerfile
+    container_name: discord_voice_bot
+    restart: unless-stopped
+    init: true
+    gpus: all
+    environment:
+      PYTHONUNBUFFERED: "1"
+      DISCORD_TOKEN: ${DISCORD_TOKEN:-DISCORD_TOKEN_PLACEHOLDER}
+      DISCORD_MESSAGE_CONTENT_INTENT: ${DISCORD_MESSAGE_CONTENT_INTENT:-0}
+      VOICE_RESPONSE_TO_TEXT_CHANNEL: ${VOICE_RESPONSE_TO_TEXT_CHANNEL:-1}
+      PERSONA_SYSTEM_PROMPT: ${PERSONA_SYSTEM_PROMPT:-You are concise, helpful, and safety-conscious.}
+      PERSONA_BASELINE_PATH: /app/persona_baseline.txt
+      PERSONAPLEX_ENDPOINT: ${PERSONAPLEX_ENDPOINT:-ws://personaplex:8998}
+      PERSONAPLEX_VOICE_PROMPT: ${PERSONAPLEX_VOICE_PROMPT:-NATM1.pt}
+    command: python -m app.main
+    volumes:
+      - ./services/bot/app:/app/app:ro
+      - ./services/bot/persona_baseline.txt:/app/persona_baseline.txt:ro
+      - ./models:/models:ro
+    networks:
+      - voice_net
+
+networks:
+  voice_net:
+    driver: bridge
